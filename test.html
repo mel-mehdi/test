@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>UM6P Campus — Web Client</title>
+<style>
+  :root { --bg:#0f1220; --panel:#171a2e; --panel2:#1f2340; --line:#2a2f52;
+          --txt:#e7e9f5; --muted:#9aa0c3; --acc:#5b8cff; --ok:#39d98a; --bad:#ff5c7a; --warn:#ffb020; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--txt); }
+  header { display:flex; gap:12px; align-items:center; padding:12px 18px; background:var(--panel);
+           border-bottom:1px solid var(--line); position:sticky; top:0; z-index:10; }
+  header h1 { font-size:16px; margin:0; flex:1; }
+  .pill { padding:4px 10px; border-radius:999px; font-size:12px; background:var(--panel2); color:var(--muted); }
+  .pill.ok { color:var(--ok); } .pill.bad { color:var(--bad); }
+  main { max-width:1200px; margin:0 auto; padding:18px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  .card h2 { margin:0 0 12px; font-size:15px; color:var(--acc); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:12px; }
+  .item { background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .item b { display:block; margin-bottom:4px; }
+  .item small { color:var(--muted); }
+  label { display:block; font-size:12px; color:var(--muted); margin:8px 0 4px; }
+  input, select, textarea { width:100%; padding:9px 10px; border-radius:8px; border:1px solid var(--line);
+                            background:var(--panel2); color:var(--txt); font-size:13px; }
+  button { padding:9px 14px; border-radius:8px; border:1px solid var(--line); background:var(--acc);
+           color:#fff; font-weight:600; cursor:pointer; font-size:13px; }
+  button.ghost { background:transparent; color:var(--muted); }
+  button.danger { background:var(--bad); border-color:var(--bad); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:end; }
+  .row > * { flex:1; min-width:140px; }
+  pre { background:#0a0c16; border:1px solid var(--line); border-radius:8px; padding:10px;
+        overflow:auto; font-size:11.5px; max-height:360px; }
+  .toast { position:fixed; bottom:18px; right:18px; background:var(--panel2); border:1px solid var(--line);
+           padding:10px 14px; border-radius:8px; font-size:13px; max-width:340px; z-index:50; }
+  .toast.bad { border-color:var(--bad); } .toast.ok { border-color:var(--ok); }
+  .tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:14px; }
+  .tabs button { background:var(--panel2); color:var(--muted); }
+  .tabs button.active { background:var(--acc); color:#fff; }
+  .warnbox { background:#2a1f10; border:1px solid var(--warn); color:#ffd88a;
+             padding:10px 12px; border-radius:8px; font-size:12.5px; margin-bottom:12px; }
+  .hidden { display:none; }
+  .kv { display:grid; grid-template-columns:130px 1fr; gap:4px 10px; font-size:13px; }
+  .kv div:nth-child(odd) { color:var(--muted); }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:600; }
+  .muted { color:var(--muted); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🎓 UM6P Campus — Web Client</h1>
+  <span id="authPill" class="pill">not logged in</span>
+  <button id="logoutBtn" class="ghost hidden">Logout</button>
+</header>
+
+<main>
+  <!-- LOGIN -->
+  <section id="loginView" class="card">
+    <h2>Login</h2>
+    <div class="warnbox">
+      Unofficial client for <code>https://campus-api.um6p.ma</code>. Use a test account.
+      Tokens are kept in <code>sessionStorage</code> only. Passwords are never stored.
+    </div>
+    <div class="row">
+      <div><label>Email</label><input id="email" type="email" placeholder="student@um6p.ma" /></div>
+      <div><label>Password</label><input id="password" type="password" /></div>
+      <div style="flex:0 0 auto"><label>&nbsp;</label><button id="loginBtn">Log in</button></div>
+    </div>
+  </section>
+
+  <!-- APP -->
+  <section id="appView" class="hidden">
+    <div class="tabs" id="tabs"></div>
+    <div id="tabContent"></div>
+  </section>
+</main>
+
+<div id="toastHost"></div>
+
+<script>
+/* ============================================================
+   UM6P Campus API client — unofficial, for testing only.
+   ============================================================ */
+const BASE = "https://campus-api.um6p.ma";
+
+const state = {
+  token: sessionStorage.getItem("um6p_token") || null,
+  user: JSON.parse(sessionStorage.getItem("um6p_user") || "null"),
+  tab: "profile",
+  services: [],
+  prestations: [],
+  selectedService: null,
+  selectedPrestation: null,
+  timeslots: [],
+  settings: null,
+};
+
+const $ = (s, r=document) => r.querySelector(s);
+const el = (tag, attrs={}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k,v] of Object.entries(attrs)) {
+    if (k === "class") n.className = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined) n.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) {
+    if (k == null) continue;
+    n.append(k.nodeType ? k : document.createTextNode(String(k)));
+  }
+  return n;
+};
+
+function toast(msg, kind="") {
+  const t = el("div", {class:`toast ${kind}`}, msg);
+  $("#toastHost").append(t);
+  setTimeout(() => t.remove(), 4200);
+}
+
+/* ---------- HTTP ---------- */
+async function api(path, { method="POST", body=null, json=false, auth=true, form=false } = {}) {
+  const headers = {};
+  if (auth && state.token) headers["authorization"] = `bearer ${state.token}`;
+  let payload = null;
+
+  if (body != null) {
+    if (json) { headers["content-type"] = "application/json"; payload = JSON.stringify(body); }
+    else if (form) {
+      const fd = new FormData();
+      for (const [k,v] of Object.entries(body)) fd.append(k, v);
+      payload = fd; // let browser set boundary
+    } else {
+      headers["content-type"] = "application/x-www-form-urlencoded; charset=utf-8";
+      payload = new URLSearchParams(body).toString();
+    }
+  }
+
+  const res = await fetch(BASE + path, { method, headers, body: payload });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+
+  if (res.status === 401) {
+    logout();
+    throw new Error("Session expired — please log in again.");
+  }
+  if (!res.ok) {
+    const msg = (data && (data.message || data.error)) || `HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  return data;
+}
+
+/* ---------- Auth ---------- */
+async function login(email, password) {
+  const data = await api("/api/login", { auth:false, json:true, body:{ email, password } });
+  if (!data?.success || !data.token) throw new Error(data?.message || "Login failed");
+  state.token = data.token;
+  state.user  = data.user;
+  sessionStorage.setItem("um6p_token", data.token);
+  sessionStorage.setItem("um6p_user", JSON.stringify(data.user));
+  renderAuth();
+}
+
+function logout() {
+  state.token = null; state.user = null;
+  sessionStorage.removeItem("um6p_token");
+  sessionStorage.removeItem("um6p_user");
+  renderAuth();
+}
+
+function renderAuth() {
+  const logged = !!state.token;
+  $("#loginView").classList.toggle("hidden", logged);
+  $("#appView").classList.toggle("hidden", !logged);
+  $("#logoutBtn").classList.toggle("hidden", !logged);
+  const pill = $("#authPill");
+  pill.textContent = logged ? `● ${state.user?.name || "user"}` : "not logged in";
+  pill.className = "pill " + (logged ? "ok" : "");
+  if (logged) { renderTabs(); renderTab(); }
+}
+
+/* ---------- Tabs ---------- */
+const TABS = [
+  ["profile",    "Profile"],
+  ["points",     "Points"],
+  ["services",   "Book a slot"],
+  ["reservations","My reservations"],
+  ["content",    "News & Events"],
+  ["misc",       "Holidays / Settings"],
+  ["admin",      "⚠ Admin-style view"],
+];
+
+function renderTabs() {
+  const host = $("#tabs");
+  host.innerHTML = "";
+  for (const [id, label] of TABS) {
+    host.append(el("button", {
+      class: state.tab === id ? "active" : "",
+      onclick: () => { state.tab = id; renderTabs(); renderTab(); }
+    }, label));
+  }
+}
+
+function renderTab() {
+  const host = $("#tabContent");
+  host.innerHTML = "";
+  const fn = {
+    profile: tabProfile, points: tabPoints, services: tabServices,
+    reservations: tabReservations, content: tabContent,
+    misc: tabMisc, admin: tabAdmin,
+  }[state.tab];
+  if (fn) fn(host);
+}
+
+/* ---------- Profile ---------- */
+async function tabProfile(host) {
+  host.append(el("div", {class:"card"}, el("h2", {}, "Profile"), el("p", {class:"muted"}, "Loading…")));
+  try {
+    const data = await api("/api/get_user", { method:"POST" });
+    const u = data.user || state.user || {};
+    state.user = u;
+    sessionStorage.setItem("um6p_user", JSON.stringify(u));
+
+    const card = el("div", {class:"card"},
+      el("h2", {}, "Profile"),
+      el("div", {class:"kv"},
+        ...["id","name","email","type","role_id","campus_id","solde","matricule","school_id","program_id"]
+          .map(k => [el("div",{},k), el("div",{}, u[k] ?? "—")]).flat()
+      )
+    );
+
+    // Editable fields (documented whitelist)
+    const nameIn   = el("input", { value: u.name ?? "" });
+    const campusIn = el("select", {},
+      el("option", {value:"1"}, "1 — Rabat"),
+      el("option", {value:"2"}, "2 — Ben Guerir"),
+      el("option", {value:"3"}, "3 — Casablanca"),
+    );
+    campusIn.value = String(u.campus_id ?? "2");
+
+    card.append(
+      el("h2", {style:"margin-top:18px"}, "Update profile"),
+      el("div", {class:"row"},
+        el("div", {}, el("label",{}, "Name"), nameIn),
+        el("div", {}, el("label",{}, "Campus"), campusIn),
+        el("div", {style:"flex:0 0 auto"}, el("label",{}, "\u00a0"),
+          el("button", {onclick: async () => {
+            try {
+              const r = await api("/api/profile/update", {
+                json: true,
+                body: { name: nameIn.value, campus_id: campusIn.value }
+              });
+              toast("Update log: " + JSON.stringify(r.log || r.message), r.success ? "ok" : "bad");
+              tabProfile(host);
+            } catch(e) { toast(e.message, "bad"); }
+          }}, "Save")
+        )
+      )
+    );
+    host.innerHTML = ""; host.append(card);
+  } catch (e) {
+    host.innerHTML = "";
+    host.append(el("div", {class:"card"}, el("p", {class:"bad"}, e.message)));
+  }
+}
+
+/* ---------- Points ---------- */
+async function tabPoints(host) {
+  const card = el("div", {class:"card"}, el("h2",{}, "Points & rank"), el("p",{class:"muted"},"Loading…"));
+  host.append(card);
+  try {
+    const d = await api("/api/mypoints", { method:"POST" });
+    card.innerHTML = "";
+    card.append(
+      el("h2",{}, "Points & rank"),
+      el("div", {class:"kv"},
+        el("div",{}, "Points"), el("div",{}, d.points ?? "—"),
+        el("div",{}, "Rank"), el("div",{}, d.rank ?? "—"),
+        el("div",{}, "Tombola"), el("div",{}, d.tombola ?? "—"),
+        el("div",{}, "Tombola threshold"), el("div",{}, d.tombola_points ?? "—"),
+      )
+    );
+  } catch(e) { card.append(el("p",{class:"bad"}, e.message)); }
+}
+
+/* ---------- Booking flow ---------- */
+async function tabServices(host) {
+  const card = el("div", {class:"card"},
+    el("h2", {}, "Book a sports slot"),
+    el("p", {class:"muted"}, "Flow: service → prestation → timeslot → appointment.")
+  );
+  host.append(card);
+
+  // 1. Load services
+  if (!state.services.length) {
+    try {
+      const res = await api("/api/service/list", { method:"POST", form:true, body:{ page:1 } });
+      state.services = res?.data || [];
+    } catch(e) { card.append(el("p",{class:"bad"}, e.message)); return; }
+  }
+
+  const svcSel = el("select", {},
+    el("option", {value:""}, "— choose a service —"),
+    ...state.services.map(s => el("option", {value:String(s.id)}, `${s.id} — ${s.name}`))
+  );
+  svcSel.value = state.selectedService ? String(state.selectedService.id) : "";
+
+  const presSel = el("select", {}, el("option", {value:""}, "— choose a prestation —"));
+  const slotSel = el("select", {}, el("option", {value:""}, "— choose a slot —"));
+  const dateIn  = el("input", { type:"date" });
+  const dateEnd = el("input", { type:"date" });
+  const out = el("pre", { class:"hidden" });
+
+  const btnLoadPrest = el("button", { onclick: async () => {
+    if (!svcSel.value) return toast("Pick a service first", "bad");
+    try {
+      const res = await api("/api/prestation/list", {
+        form:true, body:{ page:1, service_id: svcSel.value }
+      });
+      state.prestations = res?.data || [];
+      presSel.innerHTML = "";
+      presSel.append(el("option", {value:""}, "— choose a prestation —"));
+      for (const p of state.prestations) {
+        presSel.append(el("option", {value:String(p.id)},
+          `${p.id} — ${p.name} (cap ${p.capacity}, ${p.duration}min)`));
+      }
+      toast(`${state.prestations.length} prestations loaded`, "ok");
+    } catch(e) { toast(e.message, "bad"); }
+  }}, "Load prestations");
+
+  const btnLoadSlots = el("button", { onclick: async () => {
+    if (!presSel.value) return toast("Pick a prestation first", "bad");
+    if (!dateIn.value)  return toast("Pick a start date", "bad");
+    const start = dateIn.value;
+    const end   = dateEnd.value || dateIn.value;
+    try {
+      const res = await api(`/api/prestation/timeslotes/${presSel.value}`, {
+        form:true, body:{ page:1, date_start: start, date_end: end }
+      });
+      state.timeslots = res?.data || [];
+      slotSel.innerHTML = "";
+      slotSel.append(el("option", {value:""}, "— choose a slot —"));
+      for (const t of state.timeslots) {
+        slotSel.append(el("option", {value:String(t.id)}, `${t.id} — ${t.time_start}–${t.time_end}`));
+      }
+      toast(`${state.timeslots.length} slots loaded`, "ok");
+    } catch(e) { toast(e.message, "bad"); }
+  }}, "Load timeslots");
+
+  const btnBook = el("button", { onclick: async () => {
+    if (!presSel.value || !slotSel.value || !dateIn.value)
+      return toast("Fill prestation, slot, date", "bad");
+    try {
+      const res = await api("/api/appointment", {
+        form:true,
+        body:{
+          prestation_id: presSel.value,
+          timeslote_id:  slotSel.value,
+          date_start:    dateIn.value,
+          date_end:      dateEnd.value || dateIn.value,
+        }
+      });
+      // NOTE: HTTP 200 both on success and failure — check body
+      if (res?.success) toast("Reservation created ✔", "ok");
+      else toast("Booking failed: " + (res?.message || "unknown"), "bad");
+      out.classList.remove("hidden");
+      out.textContent = JSON.stringify(res, null, 2);
+    } catch(e) { toast(e.message, "bad"); }
+  }}, "Book");
+
+  card.append(
+    el("div", {class:"row"},
+      el("div", {}, el("label",{}, "Service"), svcSel),
+      el("div", {style:"flex:0 0 auto"}, el("label",{}, "\u00a0"), btnLoadPrest),
+    ),
+    el("div", {class:"row"},
+      el("div", {}, el("label",{}, "Prestation"), presSel),
+    ),
+    el("div", {class:"row"},
+      el("div", {}, el("label",{}, "Date start"), dateIn),
+      el("div", {}, el("label",{}, "Date end (optional)"), dateEnd),
+      el("div", {style:"flex:0 0 auto"}, el("label",{}, "\u00a0"), btnLoadSlots),
+    ),
+    el("div", {class:"row"},
+      el("div", {}, el("label",{}, "Timeslot"), slotSel),
+      el("div", {style:"flex:0 0 auto"}, el("label",{}, "\u00a0"), btnBook),
+    ),
+    out
+  );
+}
+
+/* ---------- Reservations ---------- */
+async function tabReservations(host) {
+  const card = el("div", {class:"card"}, el("h2",{}, "My reservations"));
+  host.append(card);
+
+  const periodSel = el("select", {},
+    el("option",{value:"today"},"today"),
+    el("option",{value:"upcoming"},"upcoming"),
+    el("option",{value:"past"},"past"),
+  );
+  const pageIn = el("input", { type:"number", value:1, min:1 });
+  const listHost = el("div", {class:"grid"});
+
+  async function load() {
+    listHost.innerHTML = "";
+    try {
+      const res = await api("/api/appointment/list", {
+        form:true,
+        body:{ page: pageIn.value, type:"booking", period_filter: periodSel.value }
+      });
+      const rows = res?.data || [];
+      if (!rows.length) { listHost.append(el("p",{class:"muted"}, "No reservations.")); return; }
+
+      for (const r of rows) {
+        const card2 = el("div", {class:"item"},
+          el("b",{}, `${r.date_start} → ${r.date_end}`),
+          el("small",{}, `status=${r.status} · hall=${r.hall_id} · service=${r.service_id}`),
+          el("div", {style:"margin-top:6px; display:flex; gap:6px; flex-wrap:wrap"},
+            el("button", {class:"ghost", onclick: async () => {
+              try {
+                const rr = await api("/api/appointment/changestatus", {
+                  form:true, body:{ status:3, appointment_id: r._id }
+                });
+                toast(rr.success ? "Cancelled ✔" : "Cancel failed", rr.success ? "ok" : "bad");
+                load();
+              } catch(e) { toast(e.message, "bad"); }
+            }}, "Cancel")
+          )
+        );
+        // Admin-safe: show only the caller's own fields
+        if (r.code_qr) card2.append(el("small",{style:"display:block;margin-top:6px"}, `QR: ${r.code_qr}`));
+        listHost.append(card2);
+      }
+      const meta = el("p", {class:"muted"},
+        `Page ${res.current_page}/${res.last_page} · total ${res.total} · per_page ${res.per_page}`);
+      card.append(meta);
+    } catch(e) { listHost.append(el("p",{class:"bad"}, e.message)); }
+  }
+
+  card.append(
+    el("div", {class:"row"},
+      el("div", {}, el("label",{}, "Period"), periodSel),
+      el("div", {}, el("label",{}, "Page"), pageIn),
+      el("div", {style:"flex:0 0 auto"}, el("label",{}, "\u00a0"),
+        el("button", { onclick: load }, "Load")),
+    ),
+    listHost
+  );
+  load();
+}
+
+/* ---------- News & Events ---------- */
+async function tabContent(host) {
+  const newsCard = el("div", {class:"card"}, el("h2",{}, "News articles"), el("div",{class:"grid"}));
+  const evCard   = el("div", {class:"card"}, el("h2",{}, "Campus events"), el("div",{class:"grid"}));
+  host.append(newsCard, evCard);
+
+  try {
+    const news = await api("/api/article/list", { method:"GET" });
+    for (const a of (news?.data || [])) {
+      newsCard.lastChild.append(el("div", {class:"item"},
+        el("b",{}, a.title || "(untitled)"),
+        el("small",{}, (a.description || "").slice(0, 160))));
+    }
+  } catch(e) { newsCard.append(el("p",{class:"bad"}, e.message)); }
+
+  try {
+    const ev = await api("/api/event/list", { method:"POST", form:true, body:{ page:1 } });
+    for (const e2 of (ev?.data || [])) {
+      evCard.lastChild.append(el("div", {class:"item"},
+        el("b",{}, e2.title || "(untitled)"),
+        el("small",{}, e2.summery || e2.summary || "")));
+    }
+  } catch(e) { evCard.append(el("p",{class:"bad"}, e.message)); }
+}
+
+/* ---------- Holidays / Settings ---------- */
+async function tabMisc(host) {
+  const holCard = el("div", {class:"card"}, el("h2",{}, "Holidays"), el("div",{class:"grid"}));
+  const setCard = el("div", {class:"card"}, el("h2",{}, "App settings (no auth)"), el("p",{class:"muted"},"Loading…"));
+  host.append(holCard, setCard);
+
+  try {
+    const hol = await api("/api/holiday/list", { method:"POST" });
+    const arr = Array.isArray(hol) ? hol : (hol?.data || []);
+    for (const h of arr) {
+      holCard.lastChild.append(el("div", {class:"item"},
+        el("b",{}, h.description || "(holiday)"),
+        el("small",{}, `${h.date ?? "?"} · isOff=${h.isOff}`)));
+    }
+  } catch(e) { holCard.append(el("p",{class:"bad"}, e.message)); }
+
+  try {
+    const s = await api("/api/settings", { auth:false, method:"GET" });
+    state.settings = s;
+    setCard.innerHTML = "";
+    setCard.append(el("h2",{}, "App settings (no auth)"));
+    setCard.append(el("div", {class:"kv"},
+      ...Object.entries(s).map(([k,v]) => [el("div",{}, k), el("div",{}, String(v))]).flat()
+    ));
+    if (s.maintenance) setCard.append(el("p",{class:"bad"}, "⚠ Maintenance mode is ON"));
+  } catch(e) { setCard.append(el("p",{class:"bad"}, e.message)); }
+}
+
+/* ---------- Admin-style view (LEAKED DATA — read only) ---------- */
+async function tabAdmin(host) {
+  const warn = el("div", {class:"warnbox"},
+    "This view reads only what the API returns for YOUR token. It demonstrates the Excessive Data Exposure ",
+    "(Findings 1 & 2) so it can be reported. Do NOT scrape or retain third-party PII. ",
+    "See the doc's 'Security findings' section for the responsible-disclosure path.");
+
+  const confirmBtn = el("button", {class:"danger", onclick: async () => {
+    warn.remove(); confirmBtn.remove();
+    await loadAdmin();
+  }}, "I understand — load the staff data the API exposes");
+
+  const out = el("div");
+
+  async function loadAdmin() {
+    out.innerHTML = "";
+    const loading = el("p",{class:"muted"}, "Loading…");
+    out.append(loading);
+    try {
+      const res = await api("/api/appointment/list", {
+        form:true, body:{ page:1, type:"booking", period_filter:"today" }
+      });
+      loading.remove();
+      const rows = res?.data || [];
+      if (!rows.length) { out.append(el("p",{class:"muted"}, "No reservations to inspect.")); return; }
+
+      const first = rows[0];
+      const svc = first.service || {};
+      const staff = svc.users || [];
+
+      const card = el("div", {class:"card"},
+        el("h2",{}, "Exposed nested `service.users` (leaked by appointment/list)"),
+        el("p",{class:"muted"}, `${staff.length} staff record(s) — fields include phone, email, fcm.`)
+      );
+
+      if (!staff.length) {
+        card.append(el("p",{class:"muted"}, "No staff embedded in this response (may be fixed)."));
+      } else {
+        const table = el("table", {},
+          el("thead", {}, el("tr", {},
+            ...["id","name","email","phone","type","fcm (truncated)"].map(h => el("th",{},h)))),
+          el("tbody", {}, ...staff.map(u => el("tr", {},
+            el("td",{}, String(u.id ?? "")),
+            el("td",{}, String(u.name ?? "")),
+            el("td",{}, String(u.email ?? "")),
+            el("td",{}, String(u.phone ?? "—")),
+            el("td",{}, String(u.type ?? "")),
+            el("td",{}, String(u.fcm ?? "").slice(0, 24) + (u.fcm ? "…" : "")),
+          )))
+        );
+        card.append(table);
+      }
+
+      card.append(
+        el("p", {class:"muted", style:"margin-top:10px"},
+          "Full raw appointment JSON (includes leaked nested fields):"),
+        el("pre", {}, JSON.stringify(rows, null, 2))
+      );
+      out.append(card);
+    } catch(e) { loading.remove(); out.append(el("p",{class:"bad"}, e.message)); }
+  }
+
+  host.append(el("div", {class:"card"}, el("h2",{}, "⚠ Admin-style reservation viewer"), warn, confirmBtn, out));
+}
+
+/* ---------- Boot ---------- */
+$("#loginBtn").addEventListener("click", async () => {
+  const email = $("#email").value.trim();
+  const password = $("#password").value;
+  if (!email || !password) return toast("Enter email and password", "bad");
+  try {
+    await login(email, password);
+    toast("Logged in ✔", "ok");
+  } catch(e) { toast(e.message, "bad"); }
+});
+
+$("#logoutBtn").addEventListener("click", () => { logout(); toast("Logged out"); });
+
+renderAuth();
+</script>
+</body>
+</html>
